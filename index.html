@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>PerkPilot card intake</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7fb;--card:#fff;--ink:#14161f;--mute:#5b6172;--line:#dde0ea;--brand:#4169f5;--ok:#19a680;--bad:#d94b4b;--warn:#d99231}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#181b25;--ink:#eef0f7;--mute:#9aa1b5;--line:#2a2f3d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding:20px}
+main{max-width:640px;margin:0 auto}
+h1{font-size:22px;margin:0 0 4px}
+p{margin:6px 0;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;font-weight:600;margin:0 0 6px}
+textarea,input{width:100%;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--ink);padding:10px;font:15px ui-monospace,Menlo,Consolas,monospace}
+textarea{min-height:140px;resize:vertical}
+button{border:0;border-radius:10px;padding:12px 16px;font:600 16px inherit;background:var(--brand);color:#fff;cursor:pointer;margin-top:10px}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+.fp{font:600 18px ui-monospace,Menlo,monospace;letter-spacing:1px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+#block{word-break:break-all;font:13px ui-monospace,Menlo,monospace;max-height:180px;overflow:auto}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+small{color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+<h1>PerkPilot card intake</h1>
+<p>Cards are encrypted here in your browser with your Mac's public key. Nothing is sent anywhere from this page. You paste the result into Discord.</p>
+
+<div class="card" id="keybox">
+  <label>Your Mac's key</label>
+  <div class="fp" id="fp">No key</div>
+  <p id="keynote">Copy the key from the Discord <b>/cards</b> reply and paste it below. This page remembers it, and warns you if it ever changes.</p>
+  <input id="keyin" placeholder="Paste the key from /cards" autocomplete="off" spellcheck="false">
+  <div class="row"><button class="alt" id="trust" hidden>Trust this new key</button></div>
+</div>
+
+<div class="card">
+  <label for="cards">Cards, one per line</label>
+  <textarea id="cards" autocomplete="off" spellcheck="false" placeholder="4111 1111 1111 1111 | 12/30 | 10001 | 123"></textarea>
+  <small>Format: number | MM/YY | ZIP | CVV. Up to 10 cards per block.</small>
+  <div class="row"><button id="go">Encrypt</button></div>
+  <p id="msg"></p>
+</div>
+
+<div class="card" id="out" hidden>
+  <label>Encrypted block</label>
+  <div id="block"></div>
+  <div class="row"><button id="copy">Copy block</button><button class="alt" id="clear">Start over</button></div>
+  <p>Now go to Discord, run <b>/cards</b>, tap <b>Paste encrypted block</b>, and paste. Your cards were cleared from this page. The block stops working after 24 hours.</p>
+</div>
+</main>
+<script>
+// CRYPTO-START
+const b64u = {
+  enc: u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); },
+  dec: t => { t = t.replace(/-/g, '+').replace(/_/g, '/'); while (t.length % 4) t += '='; return Uint8Array.from(atob(t), c => c.charCodeAt(0)); }
+};
+async function fingerprint(pub) {
+  const h = await crypto.subtle.digest('SHA-256', b64u.dec(pub));
+  return [...new Uint8Array(h)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 12);
+}
+async function encryptBlock(pub, payload) {
+  const raw = b64u.dec(pub);
+  if (raw.length !== 65 || raw[0] !== 4) throw new Error('bad key');
+  const recipient = await crypto.subtle.importKey('raw', raw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: recipient }, eph.privateKey, 256);
+  const hk = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+  const aes = await crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new TextEncoder().encode('perkpilot-cards-v1') },
+    hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  let text = JSON.stringify(payload);
+  text += ' '.repeat(512 - (text.length % 512)); // hide how many cards
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce, additionalData: new Uint8Array([1]) }, aes, new TextEncoder().encode(text)));
+  const out = new Uint8Array(1 + 65 + 12 + ct.length);
+  out[0] = 1; out.set(ephPub, 1); out.set(nonce, 66); out.set(ct, 78);
+  return b64u.enc(out);
+}
+function luhn(n) {
+  let sum = 0, alt = false;
+  for (let i = n.length - 1; i >= 0; i--) { let d = +n[i]; if (alt) { d *= 2; if (d > 9) d -= 9; } sum += d; alt = !alt; }
+  return sum % 10 === 0;
+}
+function parseLine(text) {
+  const parts = text.trim().split(/\s*[|,]\s*|\s+/);
+  const cvv = parts.pop() || '', zip = parts.pop() || '';
+  let expiry = parts.pop() || '';
+  if (!expiry.includes('/')) expiry = (parts.pop() || '') + '/' + expiry;
+  const m = /^(0[1-9]|1[0-2])\/(\d{2}|\d{4})$/.exec(expiry);
+  const pan = parts.join('').replace(/[ -]/g, '');
+  if (!m || !/^\d{3,4}$/.test(cvv) || !/^\d{5}$/.test(zip) || !/^\d{13,19}$/.test(pan) || !luhn(pan)) return null;
+  const year = m[2].length === 2 ? '20' + m[2] : m[2];
+  const now = new Date();
+  if (+year * 12 + +m[1] < now.getFullYear() * 12 + now.getMonth() + 1) return null;
+  return [pan, m[1], year, zip, cvv];
+}
+// CRYPTO-END
+
+const $ = id => document.getElementById(id);
+let pub = '', pinned = null;
+function say(text, cls) { $('msg').textContent = text; $('msg').className = cls || ''; }
+function store(op, k, v) { try { return op === 'get' ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch (e) { return null; } }
+
+async function setKey(value) {
+  pub = ''; $('trust').hidden = true;
+  value = (value || '').trim();
+  if (!value) { $('fp').textContent = 'No key'; return; }
+  try {
+    const fp = await fingerprint(value);
+    await encryptBlock(value, { probe: 1 });
+    $('fp').textContent = fp;
+    pinned = store('get', 'pinned-fp');
+    if (pinned && pinned !== fp) {
+      $('keynote').textContent = 'This key is DIFFERENT from the one you used before (' + pinned + '). Only continue if you reset your Mac key on purpose.';
+      $('keynote').className = 'bad';
+      $('trust').hidden = false;
+      return;
+    }
+    store('set', 'pinned-fp', fp);
+    store('set', 'pub', value);
+    pub = value;
+    $('keynote').textContent = 'Compare this with the key shown in your Discord /cards reply.';
+    $('keynote').className = 'ok';
+  } catch (e) {
+    $('fp').textContent = 'Invalid key';
+    $('keynote').textContent = 'That key is not valid.';
+    $('keynote').className = 'bad';
+  }
+}
+$('trust').onclick = async () => { store('set', 'pinned-fp', $('fp').textContent); await setKey($('keyin').value); };
+$('keyin').oninput = () => setKey($('keyin').value);
+function fromHash() { const m = /[#&]k=([A-Za-z0-9_-]+)/.exec(location.hash); return m ? m[1] : ''; }
+const start = fromHash() || store('get', 'pub') || '';
+if (start) { $('keyin').value = start; setKey(start); }
+
+$('go').onclick = async () => {
+  if (!pub) return say('Add your Mac key first.', 'bad');
+  const lines = $('cards').value.split(/\r?\n/).filter(l => l.trim());
+  if (!lines.length) return say('Enter at least one card.', 'bad');
+  if (lines.length > 10) return say('Up to 10 cards per block.', 'bad');
+  const cards = lines.map(parseLine);
+  const bad = cards.indexOf(null);
+  if (bad >= 0) return say('Check line ' + (bad + 1) + ': number | MM/YY | ZIP | CVV, valid card number and a future date. Nothing was encrypted.', 'bad');
+  $('go').disabled = true;
+  try {
+    const block = await encryptBlock(pub, { v: 1, t: Math.floor(Date.now() / 1000), cards });
+    $('block').textContent = block;
+    $('out').hidden = false;
+    $('cards').value = '';
+    say(cards.length + ' card' + (cards.length > 1 ? 's' : '') + ' encrypted. Cleared from this page.', 'ok');
+  } catch (e) { say('Encryption failed. Check the key.', 'bad'); }
+  $('go').disabled = false;
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('block').textContent); $('copy').textContent = 'Copied'; }
+  catch (e) { const r = document.createRange(); r.selectNodeContents($('block')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $('copy').textContent = 'Selected. Press copy'; }
+};
+$('clear').onclick = () => { $('block').textContent = ''; $('out').hidden = true; $('copy').textContent = 'Copy block'; say(''); };
+</script>
+</body>
+</html>
