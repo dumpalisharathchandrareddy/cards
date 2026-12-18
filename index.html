@@ -43,8 +43,8 @@ small{color:var(--mute)}
 
 <div class="card">
   <label for="cards">Cards, one per line</label>
-  <textarea id="cards" autocomplete="off" spellcheck="false" placeholder="4111 1111 1111 1111 | 12/30 | 10001 | 123"></textarea>
-  <small>Format: number | MM/YY | ZIP | CVV. Up to 10 cards per block.</small>
+  <textarea id="cards" autocomplete="off" spellcheck="false" placeholder="4111 1111 1111 1111, 12/30, 123, 10001"></textarea>
+  <small>Format: number, MM/YY, CVV, ZIP. The number can have spaces or not. Up to 10 cards per block.</small>
   <div class="row"><button id="go">Encrypt</button></div>
   <p id="msg"></p>
 </div>
@@ -92,10 +92,10 @@ function luhn(n) {
   return sum % 10 === 0;
 }
 function parseLine(text) {
-  const parts = text.trim().split(/\s*[|,]\s*|\s+/);
-  const cvv = parts.pop() || '', zip = parts.pop() || '';
-  let expiry = parts.pop() || '';
-  if (!expiry.includes('/')) expiry = (parts.pop() || '') + '/' + expiry;
+  // number, MM/YY, CVV, ZIP. Spaces inside the number are fine. Separators: comma, pipe or space.
+  const parts = text.trim().replace(/\s*\/\s*/g, '/').split(/\s*[|,]\s*|\s+/);
+  const zip = parts.pop() || '', cvv = parts.pop() || '';
+  const expiry = parts.pop() || '';
   const m = /^(0[1-9]|1[0-2])\/(\d{2}|\d{4})$/.exec(expiry);
   const pan = parts.join('').replace(/[ -]/g, '');
   if (!m || !/^\d{3,4}$/.test(cvv) || !/^\d{5}$/.test(zip) || !/^\d{13,19}$/.test(pan) || !luhn(pan)) return null;
@@ -150,7 +150,7 @@ $('go').onclick = async () => {
   if (lines.length > 10) return say('Up to 10 cards per block.', 'bad');
   const cards = lines.map(parseLine);
   const bad = cards.indexOf(null);
-  if (bad >= 0) return say('Check line ' + (bad + 1) + ': number | MM/YY | ZIP | CVV, valid card number and a future date. Nothing was encrypted.', 'bad');
+  if (bad >= 0) return say('Check line ' + (bad + 1) + ': use number, MM/YY, CVV, ZIP with a valid card number and a future date. Nothing was encrypted.', 'bad');
   $('go').disabled = true;
   try {
     const block = await encryptBlock(pub, { v: 1, t: Math.floor(Date.now() / 1000), cards });
