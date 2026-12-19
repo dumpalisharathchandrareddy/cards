@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://discord.com; img-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <title>PerkPilot card intake</title>
+<meta name="claude:search" content="A small private tool that encrypts card details in the browser with a public key you paste in, then shows an encrypted block to copy. The page only sends the encrypted block, and only if you press Send. Looks like a plain light and dark form with a key box, a cards box and a copy button. Also known as an encrypt form.">
 <style>
 :root{color-scheme:light dark;--bg:#f6f7fb;--card:#fff;--ink:#14161f;--mute:#5b6172;--line:#dde0ea;--brand:#4169f5;--ok:#19a680;--bad:#d94b4b;--warn:#d99231}
 @media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#181b25;--ink:#eef0f7;--mute:#9aa1b5;--line:#2a2f3d}}
@@ -31,7 +32,7 @@ small{color:var(--mute)}
 <body>
 <main>
 <h1>PerkPilot card intake</h1>
-<p>Cards are encrypted here in your browser with your Mac's public key. Nothing is sent anywhere from this page. You paste the result into Discord.</p>
+<p>Cards are encrypted here in your browser with your Mac's public key. Nothing leaves this page unless you press Send, and then only the encrypted block goes to your private PerkPilot channel.</p>
 
 <div class="card" id="keybox">
   <label>Your Mac's key</label>
@@ -52,8 +53,8 @@ small{color:var(--mute)}
 <div class="card" id="out" hidden>
   <label>Encrypted block</label>
   <div id="block"></div>
-  <div class="row"><button id="copy">Copy block</button><button class="alt" id="clear">Start over</button></div>
-  <p>Now go to Discord, run <b>/cards</b>, tap <b>Paste encrypted block</b>, and paste. Your cards were cleared from this page. The block stops working after 24 hours.</p>
+  <div class="row"><button id="send" hidden>Send to PerkPilot</button><button id="copy" class="alt">Copy block</button><button class="alt" id="clear">Start over</button></div>
+  <p>Press <b>Send to PerkPilot</b> (shown when you opened this page from your private <b>/cards</b> link), or copy the block and paste it in Discord <b>/cards</b>. Your cards were cleared from this page. The block stops working after 24 hours.</p>
 </div>
 </main>
 <script>
@@ -139,6 +140,31 @@ async function setKey(value) {
 }
 $('trust').onclick = async () => { store('set', 'pinned-fp', $('fp').textContent); await setKey($('keyin').value); };
 $('keyin').oninput = () => setKey($('keyin').value);
+function hashPart(k, re) { const m = new RegExp('[#&]' + k + '=([^&]+)').exec(location.hash); return m && re.test(m[1]) ? m[1] : ''; }
+let hook = '', botId = '';
+(function () {
+  const h = hashPart('h', /^\d{15,25}\.[A-Za-z0-9_-]{20,100}$/), b = hashPart('b', /^\d{15,25}$/);
+  if (h && b) { store('set', 'hook', h); store('set', 'bot', b); }
+  const sh = store('get', 'hook'), sb = store('get', 'bot');
+  if (/^\d{15,25}\.[A-Za-z0-9_-]{20,100}$/.test(sh || '') && /^\d{15,25}$/.test(sb || '')) { hook = sh; botId = sb; $('send').hidden = false; }
+  if (h || b) history.replaceState(null, '', location.pathname + '#k=' + (hashPart('k', /^[A-Za-z0-9_-]+$/)));  // the private link is not left in the address bar
+})();
+$('send').onclick = async () => {
+  const block = $('block').textContent;
+  if (!hook || !block) return;
+  $('send').disabled = true; say('Sending…');
+  try {
+    const [id, token] = hook.split('.');
+    const fd = new FormData();
+    fd.append('payload_json', JSON.stringify({ content: '<@' + botId + '>', allowed_mentions: { users: [botId] } }));
+    fd.append('files[0]', new Blob([block], { type: 'text/plain' }), 'block.txt');
+    const r = await fetch('https://discord.com/api/webhooks/' + id + '/' + token, { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(r.status);
+    $('block').textContent = ''; $('out').hidden = true;
+    say('Sent. Your Mac imports it in about 10 seconds. Check your inventory log.', 'ok');
+  } catch (e) { say('Could not send. Use Copy block and paste it in Discord /cards instead.', 'bad'); }
+  $('send').disabled = false;
+};
 function fromHash() { const m = /[#&]k=([A-Za-z0-9_-]+)/.exec(location.hash); return m ? m[1] : ''; }
 const start = fromHash() || store('get', 'pub') || '';
 if (start) { $('keyin').value = start; setKey(start); }
